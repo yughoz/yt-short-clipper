@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install:*)",
+      "Bash(python3:*)",
+      "Bash(source venv/bin/activate)",
+      "Bash(python app.py)",
+      "Bash(python3.9 -c \"import tkinter; print\\('Tkinter is available'\\)\")",
+      "Bash(brew install:*)",
+      "Bash(brew list:*)",
+      "Bash(sudo ln:*)",
+      "Bash(brew reinstall:*)",
+      "Bash(/opt/homebrew/opt/ffmpeg@5/bin/ffmpeg -version)",
+      "Bash(cp /opt/homebrew/opt/ffmpeg@5/bin/ffmpeg /Users/mac/Paratekno/ATT/kodingan/GIT/yt-short-clipper/ffmpeg/)",
+      "Bash(cp /opt/homebrew/opt/ffmpeg@5/bin/ffprobe /Users/mac/Paratekno/ATT/kodingan/GIT/yt-short-clipper/ffmpeg/)",
+      "Bash(cp /opt/homebrew/opt/ffmpeg@5/bin/ffplay /Users/mac/Paratekno/ATT/kodingan/GIT/yt-short-clipper/ffmpeg/)",
+      "Bash(chmod +x /Users/mac/Paratekno/ATT/kodingan/GIT/yt-short-clipper/ffmpeg/*)",
+      "Bash(/Users/mac/Paratekno/ATT/kodingan/GIT/yt-short-clipper/ffmpeg/ffmpeg -version)",
+      "Bash(pkill:*)",
+      "Bash(python:*)",
+      "Bash(pip index:*)",
+      "Bash(pip show:*)"
+    ]
+  }
+}
