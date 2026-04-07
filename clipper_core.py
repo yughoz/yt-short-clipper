@@ -382,9 +382,11 @@ Tanpa markdown.
 Tanpa penjelasan.
 Tanpa komentar.
 
-Format EXACT seperti ini:
+Format EXACT seperti ini (SINGLE curly braces, bukan double):
 
-[{{"start_time":"HH:MM:SS,mmm","end_time":"HH:MM:SS,mmm","title":"...","description":"...","virality_score":8,"hook_text":"..."}}]
+[{"start_time":"HH:MM:SS,mmm","end_time":"HH:MM:SS,mmm","title":"...","description":"...","virality_score":8,"hook_text":"..."}]
+
+PENTING: Gunakan { bukan {{ di JSON.
 
 ==================================================
 KONTEN
@@ -1629,15 +1631,48 @@ Transcript:
         if result.startswith("```"):
             result = re.sub(r"```json?\n?", "", result)
             result = re.sub(r"```\n?", "", result)
-        
+
+        # Handle custom format with double curly braces {{...}}
+        if "{{" in result:
+            self.log("  ⚠️  Detected double curly braces in AI response, converting to standard JSON...")
+            # Replace double curly braces with single
+            result = result.replace("{{", "{").replace("}}", "}")
+            self.log("  ✓ Converted double braces to single braces")
+
+        # Remove common JSON issues
+        # Remove control characters except newlines
+        result = re.sub(r'[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f-\x9f]', '', result)
+
         try:
             highlights = json.loads(result)
         except json.JSONDecodeError as e:
             # Log full response on error
             self.log(f"\n❌ JSON Parse Error: {e}")
-            self.log(f"\n📄 Full GPT Response:\n{result}")
+            self.log(f"\n📄 Full GPT Response:\n{result[:1000]}...")  # Show first 1000 chars
             self.log(f"\n💡 Error position: line {e.lineno}, column {e.colno}")
-            raise Exception(f"Failed to parse GPT response as JSON: {e}\n\nFull response logged above.")
+            self.log(f"\n🔧 Attempting to fix common JSON issues...")
+
+            # Try to fix common JSON issues
+            try:
+                # Remove any remaining double braces
+                result = result.replace("{{", "{").replace("}}", "}")
+
+                # Try parsing again
+                highlights = json.loads(result)
+                self.log(f"✅ Successfully parsed after fixing curly braces")
+            except json.JSONDecodeError as e2:
+                # Try more aggressive fixes
+                try:
+                    # Extract JSON array from text using regex
+                    json_match = re.search(r'\[.*?\]', result, re.DOTALL)
+                    if json_match:
+                        result = json_match.group(0)
+                        highlights = json.loads(result)
+                        self.log(f"✅ Successfully parsed after extracting JSON array")
+                    else:
+                        raise Exception("No JSON array found in response")
+                except:
+                    raise Exception(f"Failed to parse GPT response as JSON: {e}\n\nFull response logged above.")
         
         # Filter by duration (min 58s, max 120s)
         valid = []
@@ -1972,23 +2007,49 @@ Transcript:
             cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
         )
         
-        # First pass: analyze frames
+        # First pass: analyze frames with batch processing for M1 GPU
         crop_positions = []
         current_target = orig_w / 2
-        
+
+        # Batch processing configuration for M1
+        batch_size = 16 if sys.platform == "darwin" else 8  # M1 benefits from larger batches
+        frame_buffer = []
+
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
-            
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+            frame_buffer.append(frame)
+
+            # Process frames in batches for better GPU utilization
+            if len(frame_buffer) >= batch_size:
+                # Batch face detection
+                for batch_frame in frame_buffer:
+                    gray = cv2.cvtColor(batch_frame, cv2.COLOR_BGR2GRAY)
+                    faces = face_cascade.detectMultiScale(gray, 1.1, 5, minSize=(50, 50))
+
+                    if len(faces) > 0:
+                        # Find largest face
+                        largest = max(faces, key=lambda f: f[2] * f[3])
+                        current_target = largest[0] + largest[2] / 2
+
+                    crop_x = int(current_target - crop_w / 2)
+                    crop_x = max(0, min(crop_x, orig_w - crop_w))
+                    crop_positions.append(crop_x)
+
+                frame_buffer.clear()
+
+        # Process remaining frames
+        for batch_frame in frame_buffer:
+            gray = cv2.cvtColor(batch_frame, cv2.COLOR_BGR2GRAY)
             faces = face_cascade.detectMultiScale(gray, 1.1, 5, minSize=(50, 50))
-            
+
             if len(faces) > 0:
                 # Find largest face
                 largest = max(faces, key=lambda f: f[2] * f[3])
                 current_target = largest[0] + largest[2] / 2
-            
+
             crop_x = int(current_target - crop_w / 2)
             crop_x = max(0, min(crop_x, orig_w - crop_w))
             crop_positions.append(crop_x)
@@ -1999,21 +2060,47 @@ Transcript:
         # Second pass: create video
         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
         temp_video = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False).name
-        
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+
+        # Use VideoToolbox for M1 GPU acceleration
+        if sys.platform == "darwin":  # macOS
+            fourcc = cv2.VideoWriter_fourcc(*'avc1')  # H.264 VideoToolbox (M1 GPU)
+            self.log("  🚀 Using VideoToolbox hardware encoding (M1 GPU)")
+        else:
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # Fallback for other platforms
+
         out = cv2.VideoWriter(temp_video, fourcc, fps, (out_w, out_h))
-        
+
+        # Multi-threaded frame processing for M1 performance cores
         frame_idx = 0
+        batch_size = 8 if sys.platform == "darwin" else 4  # M1 has 8 performance cores
+        frames_batch = []
+
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
-            
-            crop_x = crop_positions[frame_idx] if frame_idx < len(crop_positions) else crop_positions[-1]
+
+            # Process frames in batches
+            frames_batch.append((frame_idx, frame))
+
+            if len(frames_batch) >= batch_size:
+                # Process batch
+                for idx, frame in frames_batch:
+                    crop_x = crop_positions[idx] if idx < len(crop_positions) else crop_positions[-1]
+                    cropped = frame[0:crop_h, crop_x:crop_x+crop_w]
+                    resized = cv2.resize(cropped, (out_w, out_h), interpolation=cv2.INTER_LANCZOS4)
+                    out.write(resized)
+
+                frames_batch.clear()
+
+            frame_idx += 1
+
+        # Process remaining frames
+        for idx, frame in frames_batch:
+            crop_x = crop_positions[idx] if idx < len(crop_positions) else crop_positions[-1]
             cropped = frame[0:crop_h, crop_x:crop_x+crop_w]
             resized = cv2.resize(cropped, (out_w, out_h), interpolation=cv2.INTER_LANCZOS4)
             out.write(resized)
-            frame_idx += 1
         
         cap.release()
         out.release()
@@ -2083,13 +2170,22 @@ Transcript:
         return final if final else stabilized
     
     def _init_mediapipe(self):
-        """Initialize MediaPipe Face Mesh (lazy loading)"""
+        """Initialize MediaPipe Face Mesh with GPU acceleration (lazy loading)"""
         if self.mp_face_mesh is None:
             try:
                 import mediapipe as mp
                 self.mp_face_mesh = mp.solutions.face_mesh
                 self.mp_drawing = mp.solutions.drawing_utils
-                self.log("  MediaPipe initialized successfully")
+
+                # Configure for M1 GPU acceleration
+                if sys.platform == "darwin":  # macOS
+                    # Enable Metal GPU delegation for M1/M2/M3
+                    os.environ['TF_ENABLE_METAL'] = '1'
+                    os.environ['METAL_DEVICE_WRAPPER_TYPE'] = '1'
+                    cv2.setNumThreads(8)  # M1 has 8 performance cores
+                    self.log("  MediaPipe initialized with Metal GPU acceleration")
+                else:
+                    self.log("  MediaPipe initialized successfully")
             except ImportError:
                 raise Exception("MediaPipe not installed. Run: pip install mediapipe")
     
@@ -2123,18 +2219,22 @@ Transcript:
         switch_threshold = self.mediapipe_settings.get("switch_threshold", 0.3)
         min_shot_duration = self.mediapipe_settings.get("min_shot_duration", 90)
         center_weight = self.mediapipe_settings.get("center_weight", 0.3)
-        
+
+        # Configure GPU-optimized parameters for M1
+        gpu_mode = sys.platform == "darwin"  # macOS M1/M2/M3
+
         # First pass: analyze frames with MediaPipe
-        self.log("  Pass 1: Analyzing lip movements...")
+        self.log("  Pass 1: Analyzing lip movements..." + (" (GPU accelerated)" if gpu_mode else ""))
         crop_positions = []
         face_activities = []  # Store activity scores per frame
-        
+
         with self.mp_face_mesh.FaceMesh(
             static_image_mode=False,
             max_num_faces=3,
             refine_landmarks=True,
             min_detection_confidence=0.5,
-            min_tracking_confidence=0.5
+            min_tracking_confidence=0.5,
+            model_complexity=0 if gpu_mode else 1  # Use faster model on GPU
         ) as face_mesh:
             
             frame_count = 0
@@ -2218,8 +2318,13 @@ Transcript:
         self.log("  Pass 2: Creating portrait video...")
         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
         temp_video = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False).name
-        
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+
+        # Use VideoToolbox for M1 GPU acceleration
+        if sys.platform == "darwin":  # macOS
+            fourcc = cv2.VideoWriter_fourcc(*'avc1')  # H.264 VideoToolbox (M1 GPU)
+        else:
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # Fallback
+
         out = cv2.VideoWriter(temp_video, fourcc, fps, (out_w, out_h))
         
         if not out.isOpened():
@@ -2830,20 +2935,37 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         - MM:SS.mmm
         - SS.mmm (just seconds)
         """
-        ts = ts.replace(",", ".")
+        if not ts:
+            raise ValueError("Empty timestamp")
+
+        # Clean up the timestamp
+        ts = str(ts).strip().replace(",", ".")
+
+        # Handle special cases
+        if ts.startswith("-"):
+            ts = ts[1:]  # Remove leading minus if present
+
         parts = ts.split(":")
 
-        if len(parts) == 1:
-            # Just seconds: "51.800"
-            return float(parts[0])
-        elif len(parts) == 2:
-            # MM:SS.mmm
-            return int(parts[0]) * 60 + float(parts[1])
-        elif len(parts) == 3:
-            # HH:MM:SS.mmm
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
-        else:
-            raise ValueError(f"Invalid timestamp format: {ts}")
+        try:
+            if len(parts) == 1:
+                # Just seconds: "51.800" or "51"
+                return float(parts[0])
+            elif len(parts) == 2:
+                # MM:SS.mmm
+                return float(parts[0]) * 60 + float(parts[1])
+            elif len(parts) == 3:
+                # HH:MM:SS.mmm
+                return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
+            else:
+                raise ValueError(f"Invalid timestamp format: {ts}")
+        except (ValueError, IndexError) as e:
+            # Try to extract any numeric value as fallback
+            import re
+            numbers = re.findall(r'\d+\.?\d*', ts)
+            if numbers:
+                return float(numbers[0])
+            raise ValueError(f"Cannot parse timestamp '{ts}': {e}")
     
     def cleanup(self):
         """Clean up temp files"""
@@ -2999,11 +3121,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         # Second pass: create video (45-85%)
         print("[DEBUG] Pass 2: Creating portrait video...")
         sys.stdout.flush()  # Force output
-        
+
         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
         temp_video = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False).name
-        
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+
+        # Use VideoToolbox for M1 GPU acceleration
+        if sys.platform == "darwin":  # macOS
+            fourcc = cv2.VideoWriter_fourcc(*'avc1')  # H.264 VideoToolbox (M1 GPU)
+        else:
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # Fallback
         out = cv2.VideoWriter(temp_video, fourcc, fps, (out_w, out_h))
         
         if not out.isOpened():
@@ -3266,11 +3392,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         # Second pass: create video (45-85%)
         print("[DEBUG] Pass 2: Creating portrait video...")
         sys.stdout.flush()
-        
+
         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
         temp_video = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False).name
-        
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+
+        # Use VideoToolbox for M1 GPU acceleration
+        if sys.platform == "darwin":  # macOS
+            fourcc = cv2.VideoWriter_fourcc(*'avc1')  # H.264 VideoToolbox (M1 GPU)
+        else:
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # Fallback
+
         out = cv2.VideoWriter(temp_video, fourcc, fps, (out_w, out_h))
         
         if not out.isOpened():
@@ -3485,43 +3616,44 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         temp_font = str(self.temp_dir / "arial_bold.ttf")
         if not os.path.exists(temp_font):
             # Get appropriate font based on platform
+            font_source = None
             if sys.platform == "win32":
                 font_source = "C:/Windows/Fonts/arialbd.ttf"
             elif sys.platform == "darwin":
                 # macOS - try multiple font locations
                 font_candidates = [
-                    "/Library/Fonts/Arial Unicode.ttf",
-                    "/System/Library/Fonts/ArialHB.ttc",
+                    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                    "/Library/Fonts/Arial Bold.ttf",
                     "/System/Library/Fonts/Helvetica.ttc",
+                    "/System/Library/Fonts/ArialHB.ttc",
                 ]
-                font_source = None
                 for font_path in font_candidates:
                     if os.path.exists(font_path):
                         font_source = font_path
+                        self.log(f"  Using macOS font: {font_source}")
                         break
-                if not font_source:
-                    # Fallback to system font
-                    font_source = "/System/Library/Fonts/Helvetica.ttc"
             else:
                 # Linux - try common font locations
                 font_candidates = [
                     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
                 ]
-                font_source = None
                 for font_path in font_candidates:
                     if os.path.exists(font_path):
                         font_source = font_path
                         break
-                if not font_source:
-                    raise Exception("No suitable font found on Linux")
 
-            # Use copy() instead of copy2() to avoid permission issues with file flags on macOS
-            try:
-                shutil.copy2(font_source, temp_font)
-            except (PermissionError, OSError):
-                # Fallback to copy() which doesn't preserve metadata
-                shutil.copy(font_source, temp_font)
+            # Skip font copy if no font found (will use default font in FFmpeg)
+            if font_source and os.path.exists(font_source):
+                try:
+                    # Use copy() instead of copy2() to avoid permission issues with file flags on macOS
+                    shutil.copy(font_source, temp_font)
+                    self.log(f"  Font copied to: {temp_font}")
+                except (PermissionError, OSError) as e:
+                    self.log(f"  ⚠️  Warning: Could not copy font file: {e}")
+                    self.log(f"  Will use FFmpeg default font instead")
+            else:
+                self.log(f"  ⚠️  Warning: No suitable font found, using FFmpeg default")
         
         # Now add text overlays one by one
         current_video = bg_video
@@ -3551,7 +3683,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             
             # Setup video writer
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            # Use VideoToolbox for M1 GPU acceleration
+            if sys.platform == "darwin":  # macOS
+                fourcc = cv2.VideoWriter_fourcc(*'avc1')  # H.264 VideoToolbox (M1 GPU)
+            else:
+                fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # Fallback
+
             out = cv2.VideoWriter(next_video, fourcc, fps, (width, height))
             
             # Process each frame

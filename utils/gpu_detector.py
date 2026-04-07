@@ -310,7 +310,7 @@ class GPUDetector:
     def get_recommended_encoder(self) -> dict:
         """
         Get recommended encoder based on detected GPU
-        
+
         Returns:
             dict with keys:
                 - 'encoder': encoder name (e.g., 'h264_nvenc') or None
@@ -320,7 +320,17 @@ class GPUDetector:
         """
         gpu = self.detect_gpu()
         encoders = self.get_available_encoders()
-        
+
+        # Special handling for M1/M2/M3 chips (macOS)
+        if sys.platform == "darwin" and gpu['available']:
+            # M1/M2/M3 chips use VideoToolbox
+            return {
+                'encoder': 'h264_videotoolbox',
+                'preset': 'medium',
+                'available': True,
+                'reason': f"Using {gpu['name']} with VideoToolbox"
+            }
+
         if not gpu['available']:
             return {
                 'encoder': None,
@@ -328,20 +338,20 @@ class GPUDetector:
                 'available': False,
                 'reason': 'No GPU detected'
             }
-        
+
         # Map GPU type to encoder
         encoder_map = {
             'nvidia': 'h264_nvenc',
             'amd': 'h264_amf',
             'intel': 'h264_qsv'
         }
-        
+
         preset_map = {
             'nvidia': 'p4',  # p1-p7, p4 is balanced
             'amd': 'balanced',
             'intel': 'balanced'
         }
-        
+
         recommended_encoder = encoder_map.get(gpu['type'])
         
         if recommended_encoder in encoders:

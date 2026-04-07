@@ -1,7 +1,7 @@
 # Desktop App Dependencies
 customtkinter>=5.2.0
 openai>=1.0.0
-opencv-python>=4.8.0
+opencv-python>=4.8.0  # Standard OpenCV with GUI support
 numpy>=1.24.0
 Pillow>=10.0.0
 mediapipe>=0.10.0

@@ -205,17 +205,25 @@ class BaseProviderSettingsPage(BaseSettingsSubPage):
     def validate_config(self):
         """Validate provider configuration"""
         api_key = self.key_entry.get().strip()
-        model = self.model_var.get().strip()
+
+        # Get model value based on input mode
+        if self.USE_MANUAL_INPUT:
+            # Manual input mode - use entry widget
+            model = self.model_entry.get().strip() if self.model_entry else ""
+        else:
+            # Dropdown mode - use StringVar
+            model = self.model_var.get().strip() if self.model_var else ""
+
         url = self.get_base_url()
-        
+
         if not api_key:
             messagebox.showerror("Error", "API Key is required")
             return
-        
+
         if not model or model.startswith("--"):
             messagebox.showerror("Error", "Please select a model")
             return
-        
+
         try:
             from openai import OpenAI
             client = OpenAI(api_key=api_key, base_url=url)
@@ -289,25 +297,25 @@ class BaseProviderSettingsPage(BaseSettingsSubPage):
     def save_settings(self):
         """Save settings"""
         api_key = self.key_entry.get().strip()
-        
+
         # Get model from entry or dropdown
         if self.USE_MANUAL_INPUT:
-            model = self.model_entry.get().strip()
+            model = self.model_entry.get().strip() if self.model_entry else ""
             if not model:
                 model = self.DEFAULT_MODEL
         else:
-            model = self.model_var.get().strip()
-        
+            model = self.model_var.get().strip() if self.model_var else ""
+
         url = self.get_base_url()
-        
+
         if not api_key:
             messagebox.showerror("Error", "API Key is required")
             return
-        
+
         if not model or model.startswith("--"):
             messagebox.showerror("Error", "Please select a model")
             return
-        
+
         # Handle both ConfigManager and dict
         if hasattr(self.config, 'config'):
             config_dict = self.config.config

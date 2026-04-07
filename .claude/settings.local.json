@@ -19,7 +19,11 @@
       "Bash(pkill:*)",
       "Bash(python:*)",
       "Bash(pip index:*)",
-      "Bash(pip show:*)"
+      "Bash(pip show:*)",
+      "Bash(chmod:*)",
+      "Bash(source \"/Users/mac/Paratekno/ATT/kodingan/GIT/yt-short-clipper/venv/bin/activate\")",
+      "Bash(pip list:*)",
+      "Bash(pip uninstall:*)"
     ]
   }
 }
